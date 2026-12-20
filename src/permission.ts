@@ -20,10 +20,17 @@ export async function checkPermission(): Promise<PermissionState> {
 export async function askPermission(): Promise<PermissionState> {
   if (Platform.OS === 'android') {
     // Android needs at least one notification channel before it will show the prompt.
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'Reminders',
-      importance: Notifications.AndroidImportance.HIGH,
-    });
+    // If creating it fails, we still show the permission prompt rather than getting stuck.
+    try {
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'Reminders',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'default',
+        vibrationPattern: [0, 250, 250, 250],
+      });
+    } catch (e) {
+      console.warn('Could not create the notification channel:', e);
+    }
   }
   return toState(await Notifications.requestPermissionsAsync());
 }
