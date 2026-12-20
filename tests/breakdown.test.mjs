@@ -8,7 +8,9 @@ import {
   SOFT_STEP_CAP_MINUTES,
   STEP_TYPES,
   addStep,
+  estimateFromRatio,
   nudgeEstimate,
+  ratioFromEstimate,
   removeStep,
   setEstimate,
   standInBreakdown,
@@ -109,6 +111,20 @@ test('a step\'s time can be nudged a little, and stays between 5 and 120 minutes
   assert.equal(setEstimate(steps, id, 999)[0].estimateMinutes, MAX_ESTIMATE_MINUTES);
   // other steps are untouched
   assert.equal(steps[1].estimateEdited, undefined);
+});
+
+test('the time slider snaps to 5-minute intervals between 5 and 120 minutes', () => {
+  assert.equal(estimateFromRatio(0), MIN_ESTIMATE_MINUTES);
+  assert.equal(estimateFromRatio(1), MAX_ESTIMATE_MINUTES);
+  assert.equal(estimateFromRatio(-3), MIN_ESTIMATE_MINUTES); // dragging past the ends is fine
+  assert.equal(estimateFromRatio(7), MAX_ESTIMATE_MINUTES);
+  for (let i = 0; i <= 100; i++) {
+    const m = estimateFromRatio(i / 100);
+    assert.equal(m % 5, 0);
+    assert.ok(m >= MIN_ESTIMATE_MINUTES && m <= MAX_ESTIMATE_MINUTES);
+  }
+  // the handle sits where the time is, and going there and back gives the same time
+  for (let m = 5; m <= 120; m += 5) assert.equal(estimateFromRatio(ratioFromEstimate(m)), m);
 });
 
 test('a step the user adds can have its own time', async () => {

@@ -315,6 +315,18 @@ export function clampEstimate(minutes: number): number {
   return Math.min(MAX_ESTIMATE_MINUTES, Math.max(MIN_ESTIMATE_MINUTES, Math.round(minutes)));
 }
 
+// A slider position (0 = far left, 1 = far right) to a time in 5-minute intervals.
+export function estimateFromRatio(ratio: number): number {
+  const steps = (MAX_ESTIMATE_MINUTES - MIN_ESTIMATE_MINUTES) / ESTIMATE_NUDGE_MINUTES;
+  const index = Math.round(Math.min(1, Math.max(0, ratio)) * steps);
+  return MIN_ESTIMATE_MINUTES + index * ESTIMATE_NUDGE_MINUTES;
+}
+
+// The other way round: where the slider handle sits for a given time.
+export function ratioFromEstimate(minutes: number): number {
+  return (clampEstimate(minutes) - MIN_ESTIMATE_MINUTES) / (MAX_ESTIMATE_MINUTES - MIN_ESTIMATE_MINUTES);
+}
+
 // Sets a step's time to the user's own number.
 export function setEstimate(steps: Step[], id: string, minutes: number): Step[] {
   return steps.map((s) =>

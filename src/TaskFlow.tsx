@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { automaticDeadline, toDateKey } from './scheduling';
+import TimeSlider from './TimeSlider';
 import {
   CATEGORIES,
   ESTIMATE_NUDGE_MINUTES,
@@ -330,7 +331,9 @@ function ReviewStep({
 // Lets the user nudge a time up or down a little, 5 minutes at a time.
 function TimeStepper({ minutes, onChange }: { minutes: number; onChange: (m: number) => void }) {
   return (
-    <View style={styles.stepper}>
+    <View>
+      <TimeSlider minutes={minutes} onChange={onChange} />
+      <View style={styles.stepper}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="5 minutes less"
@@ -350,6 +353,7 @@ function TimeStepper({ minutes, onChange }: { minutes: number; onChange: (m: num
       >
         <Text style={styles.nudgeText}>+5</Text>
       </Pressable>
+      </View>
     </View>
   );
 }
