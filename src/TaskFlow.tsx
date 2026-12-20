@@ -1,0 +1,337 @@
+import { useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  CATEGORIES,
+  canAddStep,
+  addStep,
+  formatMinutes,
+  makeId,
+  removeStep,
+  standInBreakdown,
+  stepProblem,
+  suggestCategory,
+  totalEstimateMinutes,
+  updateStep,
+  type Category,
+  type Step,
+  type Task,
+} from './breakdown';
+import { Button, Screen, colors, textStyles } from './ui';
+
+// The one place the app asks for a breakdown. Swap this for the real AI later.
+const breakDown = standInBreakdown;
+
+type Phase = 'describe' | 'category' | 'review';
+
+export default function TaskFlow({
+  onSave,
+  onCancel,
+}: {
+  onSave: (task: Task) => void;
+  onCancel: () => void;
+}) {
+  const [phase, setPhase] = useState<Phase>('describe');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<Category>('Other');
+  const [steps, setSteps] = useState<Step[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  async function chooseCategory(c: Category) {
+    setCategory(c);
+    setBusy(true);
+    setSteps(await breakDown(description, c));
+    setBusy(false);
+    setPhase('review');
+  }
+
+  if (phase === 'describe') {
+    return (
+      <Screen title="What do you need to do?">
+        <Text style={textStyles.muted}>
+          Say it however you like. Messy or partial is fine, and you can include a due date.
+        </Text>
+        <TextInput
+          style={styles.input}
+          value={description}
+          onChangeText={setDescription}
+          placeholder="For example: write a history essay, due Friday"
+          placeholderTextColor={colors.muted}
+          multiline
+          autoFocus
+        />
+        <View style={{ flex: 1 }} />
+        <Button
+          label="Next"
+          disabled={description.trim() === ''}
+          onPress={() => {
+            setCategory(suggestCategory(description));
+            setPhase('category');
+          }}
+        />
+        <Button label="Cancel" kind="secondary" onPress={onCancel} />
+      </Screen>
+    );
+  }
+
+  if (phase === 'category') {
+    const suggested = suggestCategory(description);
+    return (
+      <Screen title="What kind of task is this?">
+        <Text style={textStyles.muted}>
+          I think this is <Text style={{ fontWeight: '700' }}>{suggested}</Text>. Tap to confirm, or
+          pick another.
+        </Text>
+        <Button
+          label={`${suggested} (suggested)`}
+          disabled={busy}
+          onPress={() => chooseCategory(suggested)}
+        />
+        <View style={styles.chips}>
+          {CATEGORIES.filter((c) => c !== suggested).map((c) => (
+            <Pressable
+              key={c}
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => chooseCategory(c)}
+              style={styles.chip}
+            >
+              <Text style={styles.chipText}>{c}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <View style={{ flex: 1 }} />
+        <Button label="Back" kind="secondary" onPress={() => setPhase('describe')} />
+      </Screen>
+    );
+  }
+
+  return (
+    <ReviewStep
+      description={description}
+      category={category}
+      steps={steps}
+      onChange={setSteps}
+      onBack={() => setPhase('category')}
+      onSave={() =>
+        onSave({
+          id: makeId('task'),
+          description: description.trim(),
+          category,
+          steps,
+          createdAt: new Date().toISOString(),
+        })
+      }
+    />
+  );
+}
+
+// ---------- Review: shows the first step, with the full list one tap away ----------
+
+function ReviewStep({
+  description,
+  category,
+  steps,
+  onChange,
+  onBack,
+  onSave,
+}: {
+  description: string;
+  category: Category;
+  steps: Step[];
+  onChange: (s: Step[]) => void;
+  onBack: () => void;
+  onSave: () => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const first = steps[0];
+
+  return (
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <Screen title="Here's the plan">
+        <Text style={textStyles.muted}>
+          {category} · {steps.length} {steps.length === 1 ? 'step' : 'steps'} · about{' '}
+          {formatMinutes(totalEstimateMinutes(steps))} in total
+        </Text>
+        <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+          {!showAll && first && (
+            <View style={styles.card}>
+              <Text style={styles.cardLabel}>First step</Text>
+              <Text style={styles.cardTitle}>{first.title}</Text>
+              <Text style={textStyles.body}>Done when: {first.finishLine}</Text>
+              <Text style={textStyles.muted}>About {formatMinutes(first.estimateMinutes)}</Text>
+            </View>
+          )}
+          {showAll &&
+            steps.map((step, i) => (
+              <StepEditor
+                key={step.id}
+                index={i}
+                step={step}
+                onUpdate={(changes) => onChange(updateStep(steps, step.id, changes))}
+                onRemove={() => onChange(removeStep(steps, step.id))}
+              />
+            ))}
+          {showAll && adding && (
+            <NewStepForm
+              onAdd={(title, finishLine) => {
+                onChange(addStep(steps, title, finishLine));
+                setAdding(false);
+              }}
+              onCancel={() => setAdding(false)}
+            />
+          )}
+          {showAll && !adding && canAddStep(steps) && (
+            <Button label="Add a step" kind="secondary" onPress={() => setAdding(true)} />
+          )}
+          {showAll && !canAddStep(steps) && (
+            <Text style={textStyles.muted}>That's the most a task can have (10 steps).</Text>
+          )}
+        </ScrollView>
+        <Button
+          label={showAll ? 'Hide the steps' : `See all ${steps.length} steps and edit`}
+          kind="secondary"
+          onPress={() => setShowAll((v) => !v)}
+        />
+        <Button label="Save this task" disabled={steps.length === 0} onPress={onSave} />
+        <Button label="Back" kind="secondary" onPress={onBack} />
+        <Text style={styles.footnote} numberOfLines={1}>
+          {description}
+        </Text>
+      </Screen>
+    </KeyboardAvoidingView>
+  );
+}
+
+function StepEditor({
+  index,
+  step,
+  onUpdate,
+  onRemove,
+}: {
+  index: number;
+  step: Step;
+  onUpdate: (c: { title?: string; finishLine?: string }) => void;
+  onRemove: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(step.title);
+  const [finishLine, setFinishLine] = useState(step.finishLine);
+  const problem = stepProblem({ title, finishLine });
+
+  if (!editing) {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.cardLabel}>
+          Step {index + 1} · {step.stepType} · about {formatMinutes(step.estimateMinutes)}
+        </Text>
+        <Text style={styles.cardTitle}>{step.title}</Text>
+        <Text style={textStyles.body}>Done when: {step.finishLine}</Text>
+        <View style={styles.row}>
+          <Pressable accessibilityRole="button" onPress={() => setEditing(true)}>
+            <Text style={styles.link}>Edit</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={onRemove}>
+            <Text style={styles.link}>Remove</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardLabel}>Step {index + 1}</Text>
+      <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="Step name" />
+      <TextInput
+        style={styles.input}
+        value={finishLine}
+        onChangeText={setFinishLine}
+        placeholder="How will you know it's done?"
+        multiline
+      />
+      {problem && <Text style={textStyles.warning}>{problem}</Text>}
+      <Button
+        label="Save step"
+        disabled={problem !== null}
+        onPress={() => {
+          onUpdate({ title: title.trim(), finishLine: finishLine.trim() });
+          setEditing(false);
+        }}
+      />
+    </View>
+  );
+}
+
+function NewStepForm({
+  onAdd,
+  onCancel,
+}: {
+  onAdd: (title: string, finishLine: string) => void;
+  onCancel: () => void;
+}) {
+  const [title, setTitle] = useState('');
+  const [finishLine, setFinishLine] = useState('');
+  const problem = stepProblem({ title, finishLine });
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardLabel}>New step</Text>
+      <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="Step name" />
+      <TextInput
+        style={styles.input}
+        value={finishLine}
+        onChangeText={setFinishLine}
+        placeholder="How will you know it's done?"
+        multiline
+      />
+      <Button label="Add step" disabled={problem !== null} onPress={() => onAdd(title, finishLine)} />
+      <Button label="Cancel" kind="secondary" onPress={onCancel} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  input: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.card,
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 17,
+    color: colors.text,
+    minHeight: 48,
+    marginBottom: 12,
+  },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
+  chip: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 20,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    backgroundColor: colors.card,
+  },
+  chipText: { fontSize: 16, color: colors.text },
+  card: {
+    backgroundColor: colors.card,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 16,
+    marginBottom: 12,
+  },
+  cardLabel: { fontSize: 13, color: colors.muted, marginBottom: 4, textTransform: 'uppercase' },
+  cardTitle: { fontSize: 19, fontWeight: '700', color: colors.text, marginBottom: 8 },
+  row: { flexDirection: 'row', gap: 24 },
+  link: { fontSize: 16, color: colors.primary, fontWeight: '600', paddingVertical: 6 },
+  footnote: { fontSize: 13, color: colors.muted, textAlign: 'center', marginBottom: 16 },
+});
