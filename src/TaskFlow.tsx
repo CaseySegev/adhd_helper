@@ -9,6 +9,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { automaticDeadline, toDateKey } from './scheduling';
 import {
   CATEGORIES,
   canAddStep,
@@ -30,7 +32,7 @@ import { Button, Screen, colors, textStyles } from './ui';
 // The one place the app asks for a breakdown. Swap this for the real AI later.
 const breakDown = standInBreakdown;
 
-type Phase = 'describe' | 'category' | 'review';
+type Phase = 'describe' | 'category' | 'details' | 'review';
 
 export default function TaskFlow({
   onSave,
@@ -44,11 +46,17 @@ export default function TaskFlow({
   const [category, setCategory] = useState<Category>('Other');
   const [steps, setSteps] = useState<Step[]>([]);
   const [busy, setBusy] = useState(false);
+  const [deadline, setDeadline] = useState<Date | null>(null); // null = none given
+  const [important, setImportant] = useState(false);
 
   async function chooseCategory(c: Category) {
     setCategory(c);
+    setPhase('details');
+  }
+
+  async function finishDetails() {
     setBusy(true);
-    setSteps(await breakDown(description, c));
+    setSteps(await breakDown(description, category));
     setBusy(false);
     setPhase('review');
   }
@@ -114,23 +122,124 @@ export default function TaskFlow({
     );
   }
 
+  if (phase === 'details') {
+    return (
+      <DetailsStep
+        deadline={deadline}
+        important={important}
+        busy={busy}
+        onDeadline={setDeadline}
+        onImportant={setImportant}
+        onNext={finishDetails}
+        onBack={() => setPhase('category')}
+      />
+    );
+  }
+
   return (
     <ReviewStep
       description={description}
       category={category}
       steps={steps}
       onChange={setSteps}
-      onBack={() => setPhase('category')}
-      onSave={() =>
+      onBack={() => setPhase('details')}
+      onSave={() => {
+        const now = new Date();
         onSave({
           id: makeId('task'),
           description: description.trim(),
           category,
           steps,
-          createdAt: new Date().toISOString(),
-        })
-      }
+          createdAt: now.toISOString(),
+          deadline: deadline ? toDateKey(deadline) : automaticDeadline(now),
+          deadlineIsAutomatic: deadline === null,
+          important,
+        });
+      }}
     />
+  );
+}
+
+// ---------- Optional details: deadline and importance ----------
+
+function DetailsStep({
+  deadline,
+  important,
+  busy,
+  onDeadline,
+  onImportant,
+  onNext,
+  onBack,
+}: {
+  deadline: Date | null;
+  important: boolean;
+  busy: boolean;
+  onDeadline: (d: Date | null) => void;
+  onImportant: (v: boolean) => void;
+  onNext: () => void;
+  onBack: () => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  return (
+    <Screen title="Anything else?">
+      <Text style={textStyles.muted}>Both of these are optional. You can just tap Next.</Text>
+
+      <Text style={styles.cardTitle}>Deadline</Text>
+      <Text style={textStyles.muted}>
+        {deadline
+          ? `Due ${deadline.toDateString()}`
+          : 'No deadline: the plan will aim to finish within a week.'}
+      </Text>
+      <View style={styles.row}>
+        <Pressable accessibilityRole="button" onPress={() => setPicking(true)}>
+          <Text style={styles.link}>{deadline ? 'Change date' : 'Pick a date'}</Text>
+        </Pressable>
+        {deadline && (
+          <Pressable accessibilityRole="button" onPress={() => onDeadline(null)}>
+            <Text style={styles.link}>No deadline</Text>
+          </Pressable>
+        )}
+      </View>
+      {picking && (
+        <DateTimePicker
+          value={deadline ?? today}
+          mode="date"
+          minimumDate={today}
+          onChange={(_, picked) => {
+            setPicking(Platform.OS === 'ios'); // iPhone keeps it open; Android closes it
+            if (picked) onDeadline(picked);
+          }}
+        />
+      )}
+
+      <Text style={[styles.cardTitle, { marginTop: 20 }]}>Importance</Text>
+      <Text style={textStyles.muted}>
+        Important tasks go first when there's room. Deadlines still come before importance.
+      </Text>
+      <View style={styles.chips}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onImportant(false)}
+          style={[styles.chip, !important && styles.chipSelected]}
+        >
+          <Text style={styles.chipText}>Normal</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onImportant(true)}
+          style={[styles.chip, important && styles.chipSelected]}
+        >
+          <Text style={styles.chipText}>Important</Text>
+        </Pressable>
+      </View>
+
+      <View style={{ flex: 1 }} />
+      <Button label="Next" disabled={busy} onPress={onNext} />
+      <Button label="Back" kind="secondary" onPress={onBack} />
+    </Screen>
   );
 }
 
@@ -321,6 +430,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.card,
   },
   chipText: { fontSize: 16, color: colors.text },
+  chipSelected: { backgroundColor: colors.selected, borderColor: colors.primary },
   card: {
     backgroundColor: colors.card,
     borderRadius: 12,

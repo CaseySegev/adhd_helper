@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { defaultSettings, type Settings } from './settings';
 import type { Task } from './breakdown';
+import { normalizeTask } from './scheduling';
 
 const KEY = 'settings.v1';
 
@@ -25,7 +26,7 @@ export async function loadTasks(): Promise<Task[]> {
   const raw = await AsyncStorage.getItem(TASKS_KEY);
   if (!raw) return [];
   try {
-    return JSON.parse(raw) as Task[];
+    return (JSON.parse(raw) as Task[]).map(normalizeTask);
   } catch {
     return [];
   }

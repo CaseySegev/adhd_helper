@@ -1,20 +1,20 @@
 import { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { Text } from 'react-native';
 import SetupFlow from './src/SetupFlow';
 import TaskFlow from './src/TaskFlow';
-import { loadSettings, saveSettings, saveTask } from './src/storage';
+import PlanView from './src/PlanView';
+import { loadSettings, loadTasks, saveSettings, saveTask } from './src/storage';
 import type { Settings } from './src/settings';
 import type { Task } from './src/breakdown';
-import { Button, Screen, textStyles } from './src/ui';
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [adding, setAdding] = useState(false);
-  const [lastSaved, setLastSaved] = useState<Task | null>(null);
 
   useEffect(() => {
     loadSettings().then(setSettings);
+    loadTasks().then(setTasks);
   }, []);
 
   if (!settings) return null; // still reading saved settings
@@ -36,21 +36,14 @@ export default function App() {
         onCancel={() => setAdding(false)}
         onSave={async (task) => {
           await saveTask(task);
-          setLastSaved(task);
+          setTasks((t) => [...t, task]);
           setAdding(false);
         }}
       />
     );
   } else {
     content = (
-      <Screen title={lastSaved ? 'Task saved' : "You're all set"}>
-        <Text style={textStyles.body}>
-          {lastSaved
-            ? `"${lastSaved.description}" is saved with ${lastSaved.steps.length} steps. Placing steps in your day comes in the next piece.`
-            : 'Setup is done. Add your first task whenever you are ready.'}
-        </Text>
-        <Button label="Add a task" onPress={() => setAdding(true)} />
-      </Screen>
+      <PlanView tasks={tasks} hours={settings.workingHours} onAddTask={() => setAdding(true)} />
     );
   }
 

@@ -35,6 +35,9 @@ export type Task = {
   category: Category;
   steps: Step[];
   createdAt: string; // ISO date text
+  deadline: string; // "YYYY-MM-DD", the last day the task can be worked on
+  deadlineIsAutomatic: boolean; // true when the user gave none (one week after adding)
+  important: boolean; // marked important by the user
 };
 
 // Shape a real AI breakdown will also have to match.
