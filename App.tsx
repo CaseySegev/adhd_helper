@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import SetupFlow from './src/SetupFlow';
 import TaskFlow from './src/TaskFlow';
 import PlanView from './src/PlanView';
+import { useRun } from './src/useRun';
 import { loadSettings, loadTasks, saveSettings, saveTask } from './src/storage';
 import type { Settings } from './src/settings';
 import type { Task } from './src/breakdown';
@@ -11,6 +12,7 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [adding, setAdding] = useState(false);
+  const runner = useRun();
 
   useEffect(() => {
     loadSettings().then(setSettings);
@@ -43,7 +45,15 @@ export default function App() {
     );
   } else {
     content = (
-      <PlanView tasks={tasks} hours={settings.workingHours} onAddTask={() => setAdding(true)} />
+      <PlanView
+        tasks={tasks}
+        hours={settings.workingHours}
+        onAddTask={() => setAdding(true)}
+        run={runner.run}
+        onStartRun={(tryNow) => runner.start(tasks, settings.workingHours, tryNow)}
+        onPress={runner.press}
+        onEndRun={runner.end}
+      />
     );
   }
 

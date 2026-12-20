@@ -25,7 +25,6 @@ export async function askPermission(): Promise<PermissionState> {
       await Notifications.setNotificationChannelAsync('default', {
         name: 'Reminders',
         importance: Notifications.AndroidImportance.HIGH,
-        sound: 'default',
         vibrationPattern: [0, 250, 250, 250],
       });
     } catch (e) {

@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { defaultSettings, type Settings } from './settings';
 import type { Task } from './breakdown';
 import { normalizeTask } from './scheduling';
+import type { DelayReason, TimeRecord } from './runner';
 
 const KEY = 'settings.v1';
 
@@ -18,6 +19,32 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveSettings(settings: Settings): Promise<void> {
   await AsyncStorage.setItem(KEY, JSON.stringify(settings));
+}
+
+// "Memory": actual times and the answers to "What's in the way?". Learning (piece 7) reads these.
+const RECORDS_KEY = 'records.v1';
+const REASONS_KEY = 'reasons.v1';
+
+export async function loadRecords(): Promise<TimeRecord[]> {
+  const raw = await AsyncStorage.getItem(RECORDS_KEY);
+  return raw ? (JSON.parse(raw) as TimeRecord[]) : [];
+}
+
+export async function appendRecords(records: TimeRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  const all = await loadRecords();
+  await AsyncStorage.setItem(RECORDS_KEY, JSON.stringify([...all, ...records]));
+}
+
+export async function loadReasons(): Promise<DelayReason[]> {
+  const raw = await AsyncStorage.getItem(REASONS_KEY);
+  return raw ? (JSON.parse(raw) as DelayReason[]) : [];
+}
+
+export async function appendReasons(reasons: DelayReason[]): Promise<void> {
+  if (reasons.length === 0) return;
+  const all = await loadReasons();
+  await AsyncStorage.setItem(REASONS_KEY, JSON.stringify([...all, ...reasons]));
 }
 
 const TASKS_KEY = 'tasks.v1';

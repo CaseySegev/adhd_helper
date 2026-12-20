@@ -10,6 +10,8 @@ import {
   groupByDay,
 } from './scheduling';
 import type { WorkingHours } from './settings';
+import type { RunState } from './runner';
+import RunCard from './RunCard';
 import { Button, Screen, colors, textStyles } from './ui';
 
 // Home screen once setup is done: when the newest task starts, warnings, and the full plan on one tap.
@@ -17,10 +19,18 @@ export default function PlanView({
   tasks,
   hours,
   onAddTask,
+  run,
+  onStartRun,
+  onPress,
+  onEndRun,
 }: {
   tasks: Task[];
   hours: WorkingHours;
   onAddTask: () => void;
+  run: RunState | null;
+  onStartRun: (tryNow: boolean) => void;
+  onPress: (buttonId: string) => void;
+  onEndRun: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
   const now = new Date();
@@ -65,7 +75,20 @@ export default function PlanView({
           </View>
         ))}
 
-        {nextStep && nextStep.kind === 'step' && !showAll && (
+        {run && <RunCard run={run} onTap={onPress} onEnd={onEndRun} />}
+
+        {!run && nextStep && (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>Ready when you are</Text>
+            <Text style={textStyles.muted}>
+              Start the plan and the phone will prompt you at each step's time.
+            </Text>
+            <Button label="Start the plan" onPress={() => onStartRun(false)} />
+            <Button label="Try it now (first step in 30 seconds)" kind="secondary" onPress={() => onStartRun(true)} />
+          </View>
+        )}
+
+        {!run && nextStep && nextStep.kind === 'step' && !showAll && (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>Next step</Text>
             <Text style={styles.cardTitle}>{nextStep.title}</Text>

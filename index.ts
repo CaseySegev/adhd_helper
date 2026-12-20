@@ -1,5 +1,7 @@
 import { registerRootComponent } from 'expo';
 
+// Must load first: it defines what happens when a notification button is pressed with the app closed.
+import './src/backgroundTask';
 import App from './App';
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);
