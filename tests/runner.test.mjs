@@ -1,7 +1,7 @@
 // Piece 4 checks (the rules of the notifications). Run with: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MIN, advance, startRun, tap, upcoming } from '../src/runner.ts';
+import { MIN, advance, dropTask, runIsEmpty, startRun, tap, upcoming } from '../src/runner.ts';
 
 const T0 = new Date(2026, 11, 20, 16, 0).getTime(); // Sunday 16:00
 const at = (minutes) => T0 + minutes * MIN;
@@ -267,6 +267,24 @@ test('"Smaller first step" runs a 3-minute starter, then the rest of the step fo
   assert.deepEqual(ids(s.open), ['start', 'delay']); // no second "Smaller first step"
   s = tap(s, 'start', at(4));
   assert.equal(s.current.item.estimateMinutes, 40);
+});
+
+test('deleting a task takes its steps out of a run that is going', () => {
+  const other = (id, est, startMin) => ({ ...step(id, est, startMin), taskId: 't2' });
+  const items = [step('a', 30, 0), other('x', 20, 30), step('b', 30, 50)];
+  let s = startRun(items, at(0));
+  s = tap(s, 'start', at(0));
+
+  // removing a later task's step: the current step carries on, the queue loses that step
+  let removed = dropTask(s, 't2', at(5));
+  assert.equal(removed.current.item.stepId, 'a');
+  assert.deepEqual(removed.queue.map((i) => i.stepId), ['b']);
+
+  // removing the task of the current step: the run moves on to the next one
+  removed = dropTask(s, 't1', at(5));
+  assert.equal(removed.current.item.stepId, 'x');
+  assert.equal(advance(removed, at(30)).open.kind, 'startPrompt'); // at that step's planned time
+  assert.equal(runIsEmpty(dropTask(removed, 't2', at(6))), true);
 });
 
 test('"Stop for now" sends the step back to the queue', () => {

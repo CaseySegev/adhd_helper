@@ -159,7 +159,7 @@ function HoursStep({
   );
 }
 
-function DayRow({
+export function DayRow({
   name,
   window,
   onChange,
@@ -239,33 +239,50 @@ function LevelsStep({
         How noticeable should each reminder be? These suggestions work for most people.
       </Text>
       <ScrollView style={{ flex: 1 }}>
-        {NOTIFICATION_TYPES.map((type) => (
-          <View key={type} style={styles.levelBlock}>
-            <Text style={styles.dayName}>{NOTIFICATION_LABELS[type]}</Text>
-            {editing ? (
-              <View style={styles.levelChoices}>
-                {LEVELS.map((lvl) => (
-                  <Pressable
-                    key={lvl}
-                    accessibilityRole="button"
-                    onPress={() => onChange(setNotificationLevel(levels, type, lvl))}
-                    style={[styles.chip, levels[type] === lvl && styles.chipSelected]}
-                  >
-                    <Text style={styles.chipText}>{LEVEL_LABELS[lvl]}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            ) : (
-              <Text style={textStyles.muted}>
-                {LEVEL_LABELS[levels[type]]}: {LEVEL_HELP[levels[type]]}
-              </Text>
-            )}
-          </View>
-        ))}
+        <LevelRows levels={levels} editing={editing} onChange={onChange} />
       </ScrollView>
       <Button label="Looks good" onPress={onFinish} />
       {!editing && <Button label="Change levels" kind="secondary" onPress={() => setEditing(true)} />}
     </Screen>
+  );
+}
+
+// One row per notification type: shows the level, or lets the user pick one.
+export function LevelRows({
+  levels,
+  editing,
+  onChange,
+}: {
+  levels: NotificationLevels;
+  editing: boolean;
+  onChange: (l: NotificationLevels) => void;
+}) {
+  return (
+    <>
+      {NOTIFICATION_TYPES.map((type) => (
+        <View key={type} style={styles.levelBlock}>
+          <Text style={styles.dayName}>{NOTIFICATION_LABELS[type]}</Text>
+          {editing ? (
+            <View style={styles.levelChoices}>
+              {LEVELS.map((lvl) => (
+                <Pressable
+                  key={lvl}
+                  accessibilityRole="button"
+                  onPress={() => onChange(setNotificationLevel(levels, type, lvl))}
+                  style={[styles.chip, levels[type] === lvl && styles.chipSelected]}
+                >
+                  <Text style={styles.chipText}>{LEVEL_LABELS[lvl]}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : (
+            <Text style={textStyles.muted}>
+              {LEVEL_LABELS[levels[type]]}: {LEVEL_HELP[levels[type]]}
+            </Text>
+          )}
+        </View>
+      ))}
+    </>
   );
 }
 

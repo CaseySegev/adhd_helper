@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppState } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { handleResponse, handleTap, refreshRun, endRun, startPlan } from './phone';
+import { dropTaskFromRun, handleResponse, handleTap, refreshRun, endRun, startPlan } from './phone';
 import { registerBackgroundButtons } from './backgroundTask';
 import { ensureExactTiming } from './phone';
 import type { RunState } from './runner';
@@ -39,10 +39,20 @@ export function useRun() {
     run,
     async start(tasks: Task[], hours: WorkingHours, tryNow: boolean) {
       await ensureExactTiming();
-      setRun(await startPlan(tasks, hours, tryNow));
+      const started = await startPlan(tasks, hours, tryNow);
+      setRun(started);
+      if (!started) {
+        Alert.alert(
+          'Nothing to start yet',
+          "No step fits in your working hours before the deadline. Try a later deadline or different working hours, or use 'Try it now' to test.",
+        );
+      }
     },
     async press(buttonId: string) {
       setRun(await handleTap(buttonId));
+    },
+    async dropTask(taskId: string) {
+      setRun(await dropTaskFromRun(taskId));
     },
     async end() {
       await endRun();

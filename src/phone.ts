@@ -12,7 +12,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   MIN,
   advance,
+  dropTask,
   itemsFromPlan,
+  runIsEmpty,
   startRun,
   tap,
   upcoming,
@@ -21,7 +23,7 @@ import {
   type RunState,
 } from './runner';
 import { appendReasons, appendRecords, loadSettings } from './storage';
-import { buildPlan } from './scheduling';
+import { buildPlan, toDateKey } from './scheduling';
 import type { Task } from './breakdown';
 import type { Level, NotificationType, WorkingHours } from './settings';
 
@@ -176,7 +178,18 @@ export async function startPlan(
   tryNow = false,
 ): Promise<RunState | null> {
   const now = Date.now();
-  const plan = buildPlan(tasks, hours, new Date(now));
+  let plan = buildPlan(tasks, hours, new Date(now));
+  if (tryNow) {
+    // For testing: ignore working hours and deadlines, so the steps can be tried at any time of day.
+    const farAway = toDateKey(new Date(now + 60 * 86400000));
+    const openAllDay = hours.map(() => ({ start: '00:00', end: '23:59' }));
+    plan = buildPlan(
+      tasks.map((t) => ({ ...t, deadline: farAway })),
+      openAllDay,
+      new Date(now),
+      24 * 60,
+    );
+  }
   let items = itemsFromPlan(plan, tasks);
   if (items.length === 0) return null;
   if (tryNow) {
@@ -193,6 +206,20 @@ export async function endRun(): Promise<void> {
   await saveRun(null);
   await Notifications.cancelAllScheduledNotificationsAsync();
   await Notifications.dismissAllNotificationsAsync();
+}
+
+// A task was deleted: take its steps out of the run that is going (and the phone's reminders for them).
+export async function dropTaskFromRun(taskId: string, now = Date.now()): Promise<RunState | null> {
+  const run = await loadRun();
+  if (!run) return null;
+  const next = dropTask(run, taskId, now);
+  if (runIsEmpty(next)) {
+    await endRun();
+    return null;
+  }
+  await saveRun(next);
+  await syncNotifications(next, now);
+  return next;
 }
 
 // Brings the saved state up to date with the clock (nothing is sent: the phone already showed what was due).

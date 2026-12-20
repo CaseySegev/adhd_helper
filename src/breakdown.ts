@@ -26,7 +26,8 @@ export type Step = {
   finishLine: string; // how you know it's done
   stepType: StepType;
   baseMinutes: number; // the estimate before any buffer
-  estimateMinutes: number; // baseMinutes plus the buffer
+  estimateMinutes: number; // baseMinutes plus the buffer (or the user's own number, if edited)
+  estimateEdited?: boolean; // true when the user changed the time themselves
 };
 
 export type Task = {
@@ -305,11 +306,42 @@ export function canAddStep(steps: Step[]): boolean {
   return steps.length < MAX_STEPS;
 }
 
-// New steps from the user get a middle-of-the-road estimate; learning refines it later.
-export function addStep(steps: Step[], title: string, finishLine: string): Step[] {
+// The user can nudge a step's time a little, in 5-minute steps.
+export const MIN_ESTIMATE_MINUTES = 5;
+export const MAX_ESTIMATE_MINUTES = 120;
+export const ESTIMATE_NUDGE_MINUTES = 5;
+
+export function clampEstimate(minutes: number): number {
+  return Math.min(MAX_ESTIMATE_MINUTES, Math.max(MIN_ESTIMATE_MINUTES, Math.round(minutes)));
+}
+
+// Sets a step's time to the user's own number.
+export function setEstimate(steps: Step[], id: string, minutes: number): Step[] {
+  return steps.map((s) =>
+    s.id === id ? { ...s, estimateMinutes: clampEstimate(minutes), estimateEdited: true } : s,
+  );
+}
+
+export function nudgeEstimate(steps: Step[], id: string, deltaMinutes: number): Step[] {
+  const step = steps.find((s) => s.id === id);
+  return step ? setEstimate(steps, id, step.estimateMinutes + deltaMinutes) : steps;
+}
+
+// New steps from the user get a middle-of-the-road estimate (or the time they pick); learning refines it later.
+export function addStep(
+  steps: Step[],
+  title: string,
+  finishLine: string,
+  estimateMinutes?: number,
+): Step[] {
   if (!canAddStep(steps)) return steps;
   if (stepProblem({ title, finishLine }) !== null) return steps;
-  return [...steps, makeStep(title.trim(), finishLine.trim(), 'other', 30)];
+  const step = makeStep(title.trim(), finishLine.trim(), 'other', 30);
+  if (estimateMinutes !== undefined) {
+    step.estimateMinutes = clampEstimate(estimateMinutes);
+    step.estimateEdited = true;
+  }
+  return [...steps, step];
 }
 
 export function removeStep(steps: Step[], id: string): Step[] {

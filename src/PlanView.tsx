@@ -23,7 +23,11 @@ export default function PlanView({
   onStartRun,
   onPress,
   onEndRun,
+  onOpenSettings,
+  onOpenTasks,
 }: {
+  onOpenSettings: () => void;
+  onOpenTasks: () => void;
   tasks: Task[];
   hours: WorkingHours;
   onAddTask: () => void;
@@ -77,13 +81,15 @@ export default function PlanView({
 
         {run && <RunCard run={run} onTap={onPress} onEnd={onEndRun} />}
 
-        {!run && nextStep && (
+        {!run && tasks.length > 0 && (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>Ready when you are</Text>
             <Text style={textStyles.muted}>
-              Start the plan and the phone will prompt you at each step's time.
+              {nextStep
+                ? "Start the plan and the phone will prompt you at each step's time."
+                : 'No step fits in your working hours before the deadline yet, so there is nothing to start on the normal plan.'}
             </Text>
-            <Button label="Start the plan" onPress={() => onStartRun(false)} />
+            {nextStep && <Button label="Start the plan" onPress={() => onStartRun(false)} />}
             <Button label="Try it now (first step in 30 seconds)" kind="secondary" onPress={() => onStartRun(true)} />
           </View>
         )}
@@ -120,6 +126,8 @@ export default function PlanView({
         />
       )}
       <Button label="Add a task" onPress={onAddTask} />
+      {tasks.length > 0 && <Button label="Your tasks" kind="secondary" onPress={onOpenTasks} />}
+      <Button label="Settings" kind="secondary" onPress={onOpenSettings} />
     </Screen>
   );
 }

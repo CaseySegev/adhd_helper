@@ -59,6 +59,10 @@ export async function loadTasks(): Promise<Task[]> {
   }
 }
 
+export async function saveAllTasks(tasks: Task[]): Promise<void> {
+  await AsyncStorage.setItem(TASKS_KEY, JSON.stringify(tasks));
+}
+
 export async function saveTask(task: Task): Promise<void> {
   const tasks = await loadTasks();
   await AsyncStorage.setItem(TASKS_KEY, JSON.stringify([...tasks, task]));

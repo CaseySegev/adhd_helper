@@ -2,11 +2,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MAX_ESTIMATE_MINUTES,
   MAX_STEPS,
+  MIN_ESTIMATE_MINUTES,
   SOFT_STEP_CAP_MINUTES,
   STEP_TYPES,
   addStep,
+  nudgeEstimate,
   removeStep,
+  setEstimate,
   standInBreakdown,
   stepProblem,
   subjectOf,
@@ -87,6 +91,32 @@ test('steps can be edited, added and removed', async () => {
   steps = removeStep(steps, first.id);
   assert.equal(steps.length, before);
   assert.ok(!steps.some((s) => s.id === first.id));
+});
+
+test('a step\'s time can be nudged a little, and stays between 5 and 120 minutes', async () => {
+  let steps = await stepsFor('Write a history essay, due Friday');
+  const id = steps[0].id;
+  const before = steps[0].estimateMinutes;
+
+  steps = nudgeEstimate(steps, id, 5);
+  assert.equal(steps[0].estimateMinutes, before + 5);
+  assert.equal(steps[0].estimateEdited, true);
+
+  steps = nudgeEstimate(steps, id, -10);
+  assert.equal(steps[0].estimateMinutes, before - 5);
+
+  assert.equal(setEstimate(steps, id, 1)[0].estimateMinutes, MIN_ESTIMATE_MINUTES);
+  assert.equal(setEstimate(steps, id, 999)[0].estimateMinutes, MAX_ESTIMATE_MINUTES);
+  // other steps are untouched
+  assert.equal(steps[1].estimateEdited, undefined);
+});
+
+test('a step the user adds can have its own time', async () => {
+  let steps = await stepsFor('clean my room');
+  steps = addStep(steps, 'Water the plants', 'All plants are watered', 15);
+  const added = steps[steps.length - 1];
+  assert.equal(added.estimateMinutes, 15);
+  assert.equal(added.estimateEdited, true);
 });
 
 test('a task can never go past 10 steps', async () => {

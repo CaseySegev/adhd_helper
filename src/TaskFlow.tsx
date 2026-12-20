@@ -13,11 +13,16 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { automaticDeadline, toDateKey } from './scheduling';
 import {
   CATEGORIES,
+  ESTIMATE_NUDGE_MINUTES,
+  MAX_ESTIMATE_MINUTES,
+  MIN_ESTIMATE_MINUTES,
   canAddStep,
   addStep,
+  clampEstimate,
   formatMinutes,
   makeId,
   removeStep,
+  setEstimate,
   standInBreakdown,
   stepProblem,
   suggestCategory,
@@ -287,13 +292,14 @@ function ReviewStep({
                 index={i}
                 step={step}
                 onUpdate={(changes) => onChange(updateStep(steps, step.id, changes))}
+                onTime={(minutes) => onChange(setEstimate(steps, step.id, minutes))}
                 onRemove={() => onChange(removeStep(steps, step.id))}
               />
             ))}
           {showAll && adding && (
             <NewStepForm
-              onAdd={(title, finishLine) => {
-                onChange(addStep(steps, title, finishLine));
+              onAdd={(title, finishLine, minutes) => {
+                onChange(addStep(steps, title, finishLine, minutes));
                 setAdding(false);
               }}
               onCancel={() => setAdding(false)}
@@ -321,15 +327,44 @@ function ReviewStep({
   );
 }
 
+// Lets the user nudge a time up or down a little, 5 minutes at a time.
+function TimeStepper({ minutes, onChange }: { minutes: number; onChange: (m: number) => void }) {
+  return (
+    <View style={styles.stepper}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="5 minutes less"
+        disabled={minutes <= MIN_ESTIMATE_MINUTES}
+        onPress={() => onChange(minutes - ESTIMATE_NUDGE_MINUTES)}
+        style={[styles.nudge, minutes <= MIN_ESTIMATE_MINUTES && styles.nudgeOff]}
+      >
+        <Text style={styles.nudgeText}>−5</Text>
+      </Pressable>
+      <Text style={styles.stepperValue}>about {formatMinutes(minutes)}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="5 minutes more"
+        disabled={minutes >= MAX_ESTIMATE_MINUTES}
+        onPress={() => onChange(minutes + ESTIMATE_NUDGE_MINUTES)}
+        style={[styles.nudge, minutes >= MAX_ESTIMATE_MINUTES && styles.nudgeOff]}
+      >
+        <Text style={styles.nudgeText}>+5</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function StepEditor({
   index,
   step,
   onUpdate,
+  onTime,
   onRemove,
 }: {
   index: number;
   step: Step;
   onUpdate: (c: { title?: string; finishLine?: string }) => void;
+  onTime: (minutes: number) => void;
   onRemove: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -341,10 +376,11 @@ function StepEditor({
     return (
       <View style={styles.card}>
         <Text style={styles.cardLabel}>
-          Step {index + 1} · {step.stepType} · about {formatMinutes(step.estimateMinutes)}
+          Step {index + 1} · {step.stepType}
         </Text>
         <Text style={styles.cardTitle}>{step.title}</Text>
         <Text style={textStyles.body}>Done when: {step.finishLine}</Text>
+        <TimeStepper minutes={step.estimateMinutes} onChange={onTime} />
         <View style={styles.row}>
           <Pressable accessibilityRole="button" onPress={() => setEditing(true)}>
             <Text style={styles.link}>Edit</Text>
@@ -385,11 +421,12 @@ function NewStepForm({
   onAdd,
   onCancel,
 }: {
-  onAdd: (title: string, finishLine: string) => void;
+  onAdd: (title: string, finishLine: string, minutes: number) => void;
   onCancel: () => void;
 }) {
   const [title, setTitle] = useState('');
   const [finishLine, setFinishLine] = useState('');
+  const [minutes, setMinutes] = useState(30);
   const problem = stepProblem({ title, finishLine });
   return (
     <View style={styles.card}>
@@ -402,7 +439,8 @@ function NewStepForm({
         placeholder="How will you know it's done?"
         multiline
       />
-      <Button label="Add step" disabled={problem !== null} onPress={() => onAdd(title, finishLine)} />
+      <TimeStepper minutes={minutes} onChange={(m) => setMinutes(clampEstimate(m))} />
+      <Button label="Add step" disabled={problem !== null} onPress={() => onAdd(title, finishLine, minutes)} />
       <Button label="Cancel" kind="secondary" onPress={onCancel} />
     </View>
   );
@@ -442,6 +480,18 @@ const styles = StyleSheet.create({
   cardLabel: { fontSize: 13, color: colors.muted, marginBottom: 4, textTransform: 'uppercase' },
   cardTitle: { fontSize: 19, fontWeight: '700', color: colors.text, marginBottom: 8 },
   row: { flexDirection: 'row', gap: 24 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 },
+  stepperValue: { fontSize: 16, color: colors.text, minWidth: 110, textAlign: 'center' },
+  nudge: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    backgroundColor: colors.card,
+  },
+  nudgeOff: { opacity: 0.35 },
+  nudgeText: { fontSize: 17, fontWeight: '600', color: colors.text },
   link: { fontSize: 16, color: colors.primary, fontWeight: '600', paddingVertical: 6 },
   footnote: { fontSize: 13, color: colors.muted, textAlign: 'center', marginBottom: 16 },
 });

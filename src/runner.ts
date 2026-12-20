@@ -604,6 +604,26 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
   }
 }
 
+// ---------- Removing a task from a run that is already going ----------
+
+// Takes a deleted task's steps out of the run. If one of them is the current step, the run moves on to what's next.
+export function dropTask(state: RunState, taskId: string, now: number): RunState {
+  const s = advance(state, now);
+  s.queue = s.queue.filter((i) => i.kind === 'break' || i.taskId !== taskId);
+  if (s.current && s.current.item.taskId === taskId) {
+    s.paused = null;
+    goToNext(s, now);
+  } else if (s.open?.kind === 'earlyFinish') {
+    s.paused = null;
+    goToNext(s, now, true); // the "next step" shown may be the one that was removed
+  }
+  return advance(s, now);
+}
+
+export function runIsEmpty(s: RunState): boolean {
+  return !s.current && s.queue.every((i) => i.kind === 'break') && !s.breakInfo && !s.open;
+}
+
 // ---------- Looking ahead (for the phone adapter) ----------
 
 // Every notification that will go out if the user doesn't answer anything, up to `horizonMs` from now.
