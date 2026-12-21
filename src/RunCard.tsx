@@ -36,9 +36,9 @@ export default function RunCard({
     label = 'In progress';
     title = c.item.title;
     lines = [`Done when: ${c.item.finishLine}`, `Planned to end about ${formatTime(new Date(c.endsAt))}`];
+    // "Keep going" appears with the check-in near the end, not while the step has plenty of time left.
     buttons = [
       { id: 'done', label: 'Done' },
-      { id: 'keep', label: 'Keep going' },
       { id: 'stop', label: 'Stop for now' },
     ];
   } else if (c) {

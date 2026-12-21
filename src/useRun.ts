@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { dropTaskFromRun, handleResponse, handleTap, refreshRun, endRun, startPlan } from './phone';
+import { dropTaskFromRun, handleResponse, handleTap, refreshRun, replanRun, startStepEarly, endRun, startPlan } from './phone';
 import { registerBackgroundButtons } from './backgroundTask';
 import { ensureExactTiming } from './phone';
 import type { RunState } from './runner';
@@ -50,6 +50,13 @@ export function useRun() {
     },
     async press(buttonId: string) {
       setRun(await handleTap(buttonId));
+    },
+    async startEarly(stepId: string) {
+      setRun(await startStepEarly(stepId));
+    },
+    // A task was added or the hours changed: a run that is going fits it in.
+    async replan(tasks: Task[], hours: WorkingHours) {
+      setRun(await replanRun(tasks, hours));
     },
     async dropTask(taskId: string) {
       setRun(await dropTaskFromRun(taskId));

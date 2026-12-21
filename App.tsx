@@ -47,6 +47,8 @@ export default function App() {
         onSave={async (s) => {
           await saveSettings(s);
           setSettings(s);
+          // New hours apply to the running plan too.
+          if (runner.run) await runner.replan(tasks, s.workingHours);
         }}
       />
     );
@@ -72,9 +74,10 @@ export default function App() {
           const all = [...tasks, task];
           setTasks(all);
           setAdding(false);
-          // The phone should start prompting on its own at the planned times. (If a run is
-          // already going, the new task joins it once re-planning exists in piece 5.)
+          // The phone should start prompting on its own at the planned times. If a run is
+          // already going, the new task joins it.
           if (!runner.run) runner.start(all, settings.workingHours, false);
+          else runner.replan(all, settings.workingHours);
         }}
       />
     );
@@ -87,6 +90,7 @@ export default function App() {
         run={runner.run}
         onStartRun={(tryNow) => runner.start(tasks, settings.workingHours, tryNow)}
         onPress={runner.press}
+        onStartEarly={runner.startEarly}
         onEndRun={runner.end}
         onOpenSettings={() => setInSettings(true)}
         onOpenTasks={() => setInTasks(true)}

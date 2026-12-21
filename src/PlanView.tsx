@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { Task } from './breakdown';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { formatMinutes, type Task } from './breakdown';
 import {
   CLASH_OPTION_TEXT,
   buildPlan,
@@ -8,6 +8,7 @@ import {
   describeStart,
   formatTime,
   groupByDay,
+  type PlanItem,
 } from './scheduling';
 import type { WorkingHours } from './settings';
 import type { RunState } from './runner';
@@ -22,10 +23,12 @@ export default function PlanView({
   run,
   onStartRun,
   onPress,
+  onStartEarly,
   onEndRun,
   onOpenSettings,
   onOpenTasks,
 }: {
+  onStartEarly: (stepId: string) => void;
   onOpenSettings: () => void;
   onOpenTasks: () => void;
   tasks: Task[];
@@ -42,8 +45,62 @@ export default function PlanView({
   const newest = tasks[tasks.length - 1];
   const titles = Object.fromEntries(tasks.map((t) => [t.id, t.description]));
 
-  const nextStep = plan.items.find((i) => i.kind === 'step');
-  const days = groupByDay(plan.items);
+  // While a plan is running, the warnings come from its latest re-plan.
+  const clashes = run?.warnings ? run.warnings.clashes : plan.clashes;
+  const overloads = run?.warnings ? run.warnings.overloads : plan.overloads;
+  const dayWord = (dateKey: string) => {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    return dayLabel(new Date(y, m - 1, d), now);
+  };
+
+  // While a plan is running, the full plan shows the running schedule (after late starts, delays, etc.),
+  // not the first pass.
+  const shownItems: PlanItem[] = useMemo(() => {
+    if (!run) return plan.items;
+    const out: PlanItem[] = [];
+    const c = run.current;
+    if (c) {
+      const it = c.starterFor ?? c.item;
+      const start = c.startedAt ?? it.plannedStart;
+      const end = c.endsAt ?? start + it.estimateMinutes * 60000;
+      out.push({
+        kind: 'step',
+        taskId: it.taskId,
+        stepId: it.stepId,
+        title: it.title,
+        start: new Date(start),
+        end: new Date(c.starterFor ? Math.max(end, start + it.estimateMinutes * 60000) : end),
+      });
+    }
+    for (const q of run.queue) {
+      const start = new Date(q.plannedStart);
+      if (q.kind === 'break') {
+        out.push({ kind: 'break', start, end: new Date(q.plannedStart + q.minutes * 60000) });
+      } else {
+        out.push({
+          kind: 'step',
+          taskId: q.taskId,
+          stepId: q.stepId,
+          title: q.title,
+          start,
+          end: new Date(q.plannedStart + q.estimateMinutes * 60000),
+        });
+      }
+    }
+    return out;
+  }, [run, plan]);
+
+  // When the newest task starts: from the running schedule if a plan is going, else the fresh plan.
+  const newestStart: Date | null = !newest
+    ? null
+    : run
+      ? ((shownItems.find((i) => i.kind === 'step' && i.taskId === newest.id) as { start: Date } | undefined)
+          ?.start ?? null)
+      : plan.startOfTask[newest.id];
+
+  const currentStepId = run?.current ? (run.current.starterFor ?? run.current.item).stepId : null;
+  const nextStep = shownItems.find((i) => i.kind === 'step');
+  const days = groupByDay(shownItems);
 
   return (
     <Screen title={tasks.length === 0 ? "You're all set" : 'Your plan'}>
@@ -54,13 +111,30 @@ export default function PlanView({
           </Text>
         )}
 
-        {newest && plan.startOfTask[newest.id] && (
+        {newest && newestStart && (
           <Text style={textStyles.body}>
-            "{newest.description}" starts {describeStart(plan.startOfTask[newest.id]!, now)}.
+            "{newest.description}" starts {describeStart(newestStart, now)}.
           </Text>
         )}
 
-        {plan.clashes.map((c) => (
+        {overloads.map((o) => (
+          <View key={o.dateKey} style={styles.warning}>
+            <Text style={styles.warningTitle}>
+              {dayWord(o.dateKey)} is fuller than usual ({formatMinutes(o.plannedMinutes)} planned)
+            </Text>
+            <Text style={textStyles.muted}>
+              Everything has to fit before its deadline, so this day goes over your usual maximum. Some ways
+              to lighten it:
+            </Text>
+            {o.options.map((opt) => (
+              <Text key={opt} style={styles.option}>
+                • {CLASH_OPTION_TEXT[opt]}
+              </Text>
+            ))}
+          </View>
+        ))}
+
+        {clashes.map((c) => (
           <View key={c.taskId} style={styles.warning}>
             <Text style={styles.warningTitle}>
               {c.reason === 'deadline'
@@ -109,16 +183,28 @@ export default function PlanView({
             <View key={day.key} style={styles.card}>
               <Text style={styles.cardTitle}>{dayLabel(day.date, now)}</Text>
               {day.items.map((item, i) => (
-                <Text key={i} style={item.kind === 'break' ? styles.breakLine : styles.stepLine}>
-                  {formatTime(item.start)}–{formatTime(item.end)}{'  '}
-                  {item.kind === 'break' ? 'Break' : item.title}
-                </Text>
+                <View key={i} style={styles.planRow}>
+                  <Text style={[item.kind === 'break' ? styles.breakLine : styles.stepLine, { flex: 1 }]}>
+                    {formatTime(item.start)}–{formatTime(item.end)}{'  '}
+                    {item.kind === 'break' ? 'Break' : item.title}
+                  </Text>
+                  {run && item.kind === 'step' && item.stepId !== currentStepId && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Start ${item.title} now`}
+                      onPress={() => onStartEarly(item.stepId)}
+                      style={styles.startNow}
+                    >
+                      <Text style={styles.startNowText}>Start now</Text>
+                    </Pressable>
+                  )}
+                </View>
               ))}
             </View>
           ))}
       </ScrollView>
 
-      {plan.items.length > 0 && (
+      {shownItems.length > 0 && (
         <Button
           label={showAll ? 'Hide the full plan' : 'See the full plan'}
           kind="secondary"
@@ -143,6 +229,16 @@ const styles = StyleSheet.create({
   },
   cardLabel: { fontSize: 13, color: colors.muted, marginBottom: 4, textTransform: 'uppercase' },
   cardTitle: { fontSize: 19, fontWeight: '700', color: colors.text, marginBottom: 8 },
+  planRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+  startNow: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    marginLeft: 8,
+  },
+  startNowText: { fontSize: 14, color: colors.text },
   stepLine: { fontSize: 15, color: colors.text, marginBottom: 6 },
   breakLine: { fontSize: 15, color: colors.muted, marginBottom: 6 },
   warning: {

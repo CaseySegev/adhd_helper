@@ -96,9 +96,18 @@ export type Clash = {
   options: ClashOption[]; // 2 to 3 choices
 };
 
+// A day planned past the daily maximum because a deadline (or re-planning) left no other room.
+export type Overload = {
+  dateKey: string;
+  plannedMinutes: number;
+  taskIds: string[];
+  options: ClashOption[];
+};
+
 export type Plan = {
   items: PlanItem[];
   clashes: Clash[];
+  overloads: Overload[];
   startOfTask: Record<string, Date | null>; // when each task's first step starts
 };
 
@@ -106,11 +115,22 @@ export type Plan = {
 
 type DayState = { day: number; work: number; since: number };
 
+// Extra starting conditions, used when re-planning in the middle of a day (piece 5).
+export type PlanExtras = {
+  cursorAbs?: number; // minutes since midnight today where planning starts (default: now)
+  workToday?: number; // minutes of work already done or committed today (counts toward the daily maximum)
+  sinceBreak?: number; // minutes of work since the last break
+  excludeStepIds?: string[]; // steps that are done or in progress: leave them out
+  notBeforeDay?: Record<string, number>; // stepId -> earliest day to place it (0 = today)
+  estimateOverride?: Record<string, number>; // stepId -> minutes left (a step that was put on hold)
+};
+
 type Layout = {
   items: PlanItem[];
   startAbs: Record<string, number | null>;
   endAbs: Record<string, number | null>;
   clashes: Omit<Clash, 'options'>[];
+  overloadedTasks: string[]; // tasks that only fit before their deadline by going over the daily maximum
 };
 
 function layout(
@@ -118,6 +138,7 @@ function layout(
   hours: WorkingHours,
   now: Date,
   maxDay: number,
+  extra: PlanExtras = {},
 ): Layout {
   // Times inside the layout are "minutes since midnight today": day * 1440 + minute of day.
   const dateAt = (abs: number): Date => {
@@ -128,23 +149,32 @@ function layout(
   const windowOf = (day: number) => hours[dateAt(day * 1440).getDay()];
 
   const nowAbs = Math.ceil((now.getHours() * 60 + now.getMinutes()) / 5) * 5;
-  let cursor = nowAbs;
-  let state: DayState = { day: -1, work: 0, since: 0 };
+  let cursor = extra.cursorAbs ?? nowAbs;
+  let state: DayState = { day: 0, work: extra.workToday ?? 0, since: extra.sinceBreak ?? 0 };
+  const exclude = new Set(extra.excludeStepIds ?? []);
+  const notBefore = extra.notBeforeDay ?? {};
 
   type Placement = { breakAt: number | null; start: number; end: number; state: DayState };
 
-  function place(est: number, limit: number): Placement | null {
-    for (let day = Math.floor(cursor / 1440); day * 1440 < limit && day < HORIZON_DAYS; day++) {
+  function place(
+    est: number,
+    limit: number,
+    dayMax: number,
+    minDay: number,
+    cur: number,
+    st: DayState,
+  ): Placement | null {
+    for (let day = Math.max(Math.floor(cur / 1440), minDay); day * 1440 < limit && day < HORIZON_DAYS; day++) {
       const w = windowOf(day);
       if (!w) continue;
       const wStart = day * 1440 + toMinutes(w.start);
       const wEnd = day * 1440 + toMinutes(w.end);
-      const s = state.day === day ? state : { day, work: 0, since: 0 };
-      const t = Math.max(cursor, wStart);
+      const s = st.day === day ? st : { day, work: 0, since: 0 };
+      const t = Math.max(cur, wStart);
       if (t >= wEnd) continue;
       const needBreak = s.work > 0 && s.since >= BREAK_AFTER_MINUTES;
       const start = t + (needBreak ? BREAK_MINUTES : 0);
-      if (s.work + est > maxDay) continue;
+      if (s.work + est > dayMax) continue;
       if (start + est > wEnd) continue;
       return {
         breakAt: needBreak ? t : null,
@@ -156,35 +186,34 @@ function layout(
     return null;
   }
 
-  const items: PlanItem[] = [];
-  const startAbs: Record<string, number | null> = {};
-  const endAbs: Record<string, number | null> = {};
-  const clashes: Omit<Clash, 'options'>[] = [];
-
-  for (const task of ordered) {
-    if (task.steps.length === 0) continue;
+  // Tries to lay out one task's steps from the current position, without committing anything.
+  function attempt(task: Task, steps: Task['steps'], allowOverMax: boolean) {
     const deadlineEnd = (dayIndexOf(task.deadline, now) + 1) * 1440;
     let weekEnd = Infinity;
-    startAbs[task.id] = null;
-    endAbs[task.id] = null;
+    let cur = cursor;
+    let st = state;
+    const out: PlanItem[] = [];
+    let start: number | null = null;
+    let end: number | null = null;
     const unscheduled: string[] = [];
     let reason: 'deadline' | 'week' | null = null;
 
-    for (const step of task.steps) {
+    for (const step of steps) {
       if (reason) {
         unscheduled.push(step.id);
         continue;
       }
-      const p = place(step.estimateMinutes, Math.min(deadlineEnd, weekEnd));
-      if (!p || p.end > Math.min(deadlineEnd, weekEnd)) {
+      const limit = Math.min(deadlineEnd, weekEnd);
+      const p = place(extra.estimateOverride?.[step.id] ?? step.estimateMinutes, limit, allowOverMax ? Infinity : maxDay, notBefore[step.id] ?? 0, cur, st);
+      if (!p || p.end > limit) {
         reason = !p || p.end > deadlineEnd ? 'deadline' : 'week';
         unscheduled.push(step.id);
         continue;
       }
       if (p.breakAt !== null) {
-        items.push({ kind: 'break', start: dateAt(p.breakAt), end: dateAt(p.breakAt + BREAK_MINUTES) });
+        out.push({ kind: 'break', start: dateAt(p.breakAt), end: dateAt(p.breakAt + BREAK_MINUTES) });
       }
-      items.push({
+      out.push({
         kind: 'step',
         taskId: task.id,
         stepId: step.id,
@@ -192,19 +221,52 @@ function layout(
         start: dateAt(p.start),
         end: dateAt(p.end),
       });
-      if (startAbs[task.id] === null) {
-        startAbs[task.id] = p.start;
+      if (start === null) {
+        start = p.start;
         weekEnd = p.start + WEEK_MINUTES; // the 1-week cap counts from the task's start
       }
-      endAbs[task.id] = p.end;
-      cursor = p.end;
-      state = p.state;
+      end = p.end;
+      cur = p.end;
+      st = p.state;
     }
-    if (reason) {
-      clashes.push({ taskId: task.id, reason, unscheduledStepIds: unscheduled });
+    return { out, start, end, unscheduled, reason, cur, st };
+  }
+
+  const items: PlanItem[] = [];
+  const startAbs: Record<string, number | null> = {};
+  const endAbs: Record<string, number | null> = {};
+  const clashes: Omit<Clash, 'options'>[] = [];
+  const overloadedTasks: string[] = [];
+
+  // Tasks holding a step that was postponed to a later day are laid out last,
+  // so they don't push the other tasks' steps off today.
+  const isPostponed = (t: Task) => t.steps.some((s) => !exclude.has(s.id) && (notBefore[s.id] ?? 0) > 0);
+  const layoutOrder = [...ordered.filter((t) => !isPostponed(t)), ...ordered.filter(isPostponed)];
+
+  for (const task of layoutOrder) {
+    const steps = task.steps.filter((s) => !exclude.has(s.id));
+    if (steps.length === 0) continue;
+
+    let res = attempt(task, steps, false);
+    if (res.reason) {
+      // Doesn't fit within the daily maximum. If the whole task fits by going over it, do that
+      // (and warn); otherwise keep the normal result, which leaves the extra steps out.
+      const over = attempt(task, steps, true);
+      if (!over.reason) {
+        res = over;
+        overloadedTasks.push(task.id);
+      }
+    }
+    items.push(...res.out);
+    startAbs[task.id] = res.start;
+    endAbs[task.id] = res.end;
+    cursor = res.cur;
+    state = res.st;
+    if (res.reason) {
+      clashes.push({ taskId: task.id, reason: res.reason, unscheduledStepIds: res.unscheduled });
     }
   }
-  return { items, startAbs, endAbs, clashes };
+  return { items, startAbs, endAbs, clashes, overloadedTasks };
 }
 
 // ---------- Ordering ----------
@@ -215,7 +277,13 @@ function byDeadline(a: Task, b: Task): number {
 
 // Nearest deadline first. Important tasks may go first only when that doesn't make
 // any other task miss a deadline it would otherwise have met ("deadlines win").
-function chooseOrder(tasks: Task[], hours: WorkingHours, now: Date, maxDay: number): Task[] {
+function chooseOrder(
+  tasks: Task[],
+  hours: WorkingHours,
+  now: Date,
+  maxDay: number,
+  extra: PlanExtras,
+): Task[] {
   const plain = [...tasks].sort(byDeadline);
   if (!tasks.some((t) => t.important)) return plain;
 
@@ -224,7 +292,7 @@ function chooseOrder(tasks: Task[], hours: WorkingHours, now: Date, maxDay: numb
   );
   const missedBy = (order: Task[]) =>
     new Set(
-      layout(order, hours, now, maxDay)
+      layout(order, hours, now, maxDay, extra)
         .clashes.filter((c) => c.reason === 'deadline')
         .map((c) => c.taskId),
     );
@@ -243,9 +311,10 @@ export function buildPlan(
   hours: WorkingHours,
   now: Date,
   maxDayMinutes: number = DEFAULT_MAX_DAY_MINUTES,
+  extra: PlanExtras = {},
 ): Plan {
-  const ordered = chooseOrder(tasks, hours, now, maxDayMinutes);
-  const result = layout(ordered, hours, now, maxDayMinutes);
+  const ordered = chooseOrder(tasks, hours, now, maxDayMinutes, extra);
+  const result = layout(ordered, hours, now, maxDayMinutes, extra);
 
   const dateAt = (abs: number) => {
     const day = Math.floor(abs / 1440);
@@ -276,7 +345,33 @@ export function buildPlan(
     return { ...c, options };
   });
 
-  return { items: result.items, clashes, startOfTask };
+  // Days that only work by going over the daily maximum: the tool warns, with the same options as a clash.
+  const overloads: Overload[] = [];
+  if (result.overloadedTasks.length > 0) {
+    const perDay: Record<string, { minutes: number; taskIds: Set<string> }> = {};
+    for (const item of result.items) {
+      if (item.kind !== 'step') continue;
+      const key = toDateKey(item.start);
+      const entry = (perDay[key] ??= {
+        minutes: key === toDateKey(now) ? (extra.workToday ?? 0) : 0,
+        taskIds: new Set(),
+      });
+      entry.minutes += Math.round((item.end.getTime() - item.start.getTime()) / 60000);
+      entry.taskIds.add(item.taskId);
+    }
+    for (const [dateKey, entry] of Object.entries(perDay)) {
+      const culprits = [...entry.taskIds].filter((id) => result.overloadedTasks.includes(id));
+      if (entry.minutes <= maxDayMinutes || culprits.length === 0) continue;
+      const task = tasks.find((t) => t.id === culprits[0])!;
+      const options: ClashOption[] = ['shorten', 'drop'];
+      if (task.deadlineIsAutomatic) options.push('extend-week');
+      else if (hasRoomElsewhere(task.id)) options.push('move-other');
+      overloads.push({ dateKey, plannedMinutes: entry.minutes, taskIds: culprits, options });
+    }
+    overloads.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  }
+
+  return { items: result.items, clashes, overloads, startOfTask };
 }
 
 // ---------- Showing the plan ----------

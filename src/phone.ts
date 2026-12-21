@@ -14,7 +14,10 @@ import {
   advance,
   dropTask,
   itemsFromPlan,
+  makeReplanner,
+  replanNow,
   runIsEmpty,
+  startEarly,
   startRun,
   tap,
   upcoming,
@@ -22,7 +25,7 @@ import {
   type Prompt,
   type RunState,
 } from './runner';
-import { appendReasons, appendRecords, loadSettings } from './storage';
+import { appendReasons, appendRecords, loadRecords, loadSettings, loadTasks } from './storage';
 import { buildPlan, toDateKey } from './scheduling';
 import type { Task } from './breakdown';
 import type { Level, NotificationType, WorkingHours } from './settings';
@@ -35,7 +38,12 @@ const isAndroid = Platform.OS === 'android';
 
 export async function loadRun(): Promise<RunState | null> {
   const raw = await AsyncStorage.getItem(RUN_KEY);
-  return raw ? (JSON.parse(raw) as RunState) : null;
+  if (!raw) return null;
+  const run = JSON.parse(raw) as RunState;
+  // A run saved before re-planning existed lacks these two fields.
+  run.deferred ??= {};
+  run.warnings ??= { clashes: [], overloads: [] };
+  return run;
 }
 
 async function saveRun(state: RunState | null): Promise<void> {
@@ -169,6 +177,45 @@ async function syncNotifications(state: RunState, now: number) {
   }
 }
 
+// ---------- Re-planning ----------
+
+// The function the rules engine calls when timing changes. It reads tasks and hours from the phone's
+// storage, so it also works when a button is pressed with the app closed.
+async function replannerFor(
+  run: RunState,
+  overrides: { tasks?: Task[]; hours?: WorkingHours } = {},
+) {
+  let tasks = overrides.tasks ?? (await loadTasks());
+  let hours = overrides.hours ?? (await loadSettings()).workingHours;
+  let maxDay = 180;
+  if (run.testMode) {
+    // "Try it now": every day is open and no deadline is near, as when the run was started.
+    const farAway = toDateKey(new Date(Date.now() + 60 * 86400000));
+    tasks = tasks.map((t) => ({ ...t, deadline: farAway }));
+    hours = hours.map(() => ({ start: '00:00', end: '23:59' }));
+    maxDay = 24 * 60;
+  }
+  // Test runs reuse the same stand-in steps again and again, so earlier records don't count there.
+  const doneBefore = run.testMode
+    ? []
+    : (await loadRecords()).filter((r) => !r.isStarter).map((r) => r.stepId);
+  return makeReplanner(tasks, hours, buildPlan, doneBefore, maxDay);
+}
+
+// A task was added or the working hours changed while a run is going: fit it all together again.
+export async function replanRun(
+  tasks: Task[],
+  hours: WorkingHours,
+  now = Date.now(),
+): Promise<RunState | null> {
+  const run = await loadRun();
+  if (!run) return null;
+  const next = replanNow(run, now, await replannerFor(run, { tasks, hours }));
+  await saveRun(next);
+  await syncNotifications(next, now);
+  return next;
+}
+
 // ---------- Actions the app can take ----------
 
 // Starts the day's plan. With `tryNow`, the first step is shifted to be due in 30 seconds so it can be tested right away.
@@ -197,6 +244,7 @@ export async function startPlan(
     items = items.map((i) => ({ ...i, plannedStart: i.plannedStart + shift }));
   }
   const state = startRun(items, now);
+  if (tryNow) state.testMode = true;
   await saveRun(state);
   await syncNotifications(state, now);
   return state;
@@ -212,12 +260,25 @@ export async function endRun(): Promise<void> {
 export async function dropTaskFromRun(taskId: string, now = Date.now()): Promise<RunState | null> {
   const run = await loadRun();
   if (!run) return null;
-  const next = dropTask(run, taskId, now);
+  const left = (await loadTasks()).filter((t) => t.id !== taskId);
+  const next = dropTask(run, taskId, now, await replannerFor(run, { tasks: left }));
   if (runIsEmpty(next)) {
     await endRun();
     return null;
   }
   await saveRun(next);
+  await syncNotifications(next, now);
+  return next;
+}
+
+// The user picked a step from the full plan to start now. The running step goes on hold.
+export async function startStepEarly(stepId: string, now = Date.now()): Promise<RunState | null> {
+  const run = await loadRun();
+  if (!run) return null;
+  const current = advance(run, now);
+  const next = startEarly(current, stepId, now, await replannerFor(current));
+  await saveRun(next);
+  await appendRecords(next.records.slice(current.records.length));
   await syncNotifications(next, now);
   return next;
 }
@@ -243,7 +304,7 @@ export async function handleTap(buttonId: string, now = Date.now()): Promise<Run
     return current;
   }
 
-  const next = tap(current, buttonId, now);
+  const next = tap(current, buttonId, now, await replannerFor(current));
   await saveRun(next);
   if (JSON.stringify(next) === JSON.stringify(current)) return next; // nothing changed (not a valid button)
 

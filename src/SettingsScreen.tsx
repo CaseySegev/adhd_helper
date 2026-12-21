@@ -86,8 +86,8 @@ function HoursSettings({
         {problem && <Text style={textStyles.warning}>{problem}</Text>}
         {hasActiveRun && (
           <Text style={textStyles.muted}>
-            Heads up: a plan is running with the old hours. New hours apply to plans you start after
-            this. Re-planning a running day comes in a later piece.
+            A plan is running. When you save, the steps that haven't started yet move to fit the new
+            hours.
           </Text>
         )}
       </ScrollView>

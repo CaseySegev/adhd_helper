@@ -10,8 +10,9 @@
 // - `advance(state, now)` lets time pass: every timer that is due goes off.
 // - `tap(state, buttonId, now)` is the user pressing a button on a notification.
 
-import type { Plan } from './scheduling';
+import type { Clash, Overload, Plan, PlanExtras, buildPlan as BuildPlanFn } from './scheduling';
 import type { Task } from './breakdown';
+import type { WorkingHours } from './settings';
 
 export const MIN = 60000;
 export const DELAY_CHOICES = [5, 10, 15];
@@ -110,10 +111,19 @@ export type RunState = {
   shortenedInRow: number;
   workSinceBreak: number; // minutes
   requeued: string[]; // step ids that went back to the queue ("Stop for now")
+  deferred: Record<string, number>; // stepId -> the earliest moment it may be planned again (the next day)
+  warnings: { clashes: Clash[]; overloads: Overload[] }; // from the latest re-plan
   records: TimeRecord[];
   reasons: DelayReason[];
   periodCounter: number;
+  held?: Record<string, { remaining: number; spent: number }>; // steps put on hold when another was started early
+  testMode?: boolean; //"Try it now" runs ignore working hours and deadlines, also when re-planning
 };
+
+// Called after a button changes the timing of the day. It returns the new plan for everything
+// not yet done, and the engine adopts it (this is what "Postponement" means).
+export type ReplanResult = { items: EngineItem[]; clashes: Clash[]; overloads: Overload[] };
+export type Replanner = (state: RunState, now: number) => ReplanResult;
 
 // ---------- Building the starting state ----------
 
@@ -159,11 +169,100 @@ export function startRun(items: EngineItem[], now: number): RunState {
     shortenedInRow: 0,
     workSinceBreak: 0,
     requeued: [],
+    deferred: {},
+    warnings: { clashes: [], overloads: [] },
     records: [],
     reasons: [],
     periodCounter: 0,
   };
   goToNext(s, now);
+  return advance(s, now);
+}
+
+// ---------- Re-planning (Postponement) ----------
+
+// When everything currently in progress will be over (a step running, a prompt waiting, or a break).
+export function committedUntil(s: RunState, now: number): number {
+  const c = s.current;
+  if (c) {
+    if (c.stage === 'running' && c.endsAt !== null) {
+      const end = Math.max(c.endsAt, now);
+      return c.starterFor ? end + c.starterFor.estimateMinutes * MIN : end;
+    }
+    // Waiting to start: assume it starts when the prompt is answered (a delay pushes that later).
+    const promptTimes = s.timers
+      .filter((t) => t.group === 'step' && t.action === 'notify')
+      .map((t) => t.at)
+      .sort((a, b) => a - b);
+    const start = s.open ? now : Math.max(now, promptTimes[0] ?? now);
+    return start + c.item.estimateMinutes * MIN;
+  }
+  if (s.breakInfo) {
+    const length = s.breakInfo.shortened ? SHORT_BREAK_MINUTES : s.breakInfo.minutes;
+    return Math.max(now, s.breakInfo.startedAt + length * MIN);
+  }
+  return now;
+}
+
+// Builds the function the engine calls after timing changes: re-run the scheduler from
+// "where the day is now", leaving out what is done or in progress.
+export function makeReplanner(
+  tasks: Task[],
+  hours: WorkingHours,
+  buildPlan: typeof BuildPlanFn,
+  alreadyDoneStepIds: string[] = [],
+  maxDayMinutes = 180,
+): Replanner {
+  return (s, nowMs) => {
+    const now = new Date(nowMs);
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const abs = (ms: number) => Math.ceil((ms - midnight) / MIN);
+    const sameDayAsNow = (ms: number) => ms >= midnight && ms < midnight + 86400000;
+
+    const c = s.current;
+    const inProgress = c ? [(c.starterFor ?? c.item).stepId] : [];
+    const done = [...alreadyDoneStepIds, ...s.records.filter((r) => !r.isStarter).map((r) => r.stepId)];
+    const committedMinutes = c
+      ? c.starterFor
+        ? c.item.estimateMinutes + c.starterFor.estimateMinutes
+        : c.item.estimateMinutes
+      : 0;
+    const workedToday = s.records
+      .filter((r) => sameDayAsNow(r.doneAt))
+      .reduce((sum, r) => sum + (r.actualMinutes ?? r.estimateMinutes), 0);
+
+    const notBeforeDay: Record<string, number> = {};
+    for (const [stepId, ms] of Object.entries(s.deferred ?? {})) {
+      notBeforeDay[stepId] = Math.max(0, Math.round((ms - midnight) / 86400000));
+    }
+
+    const extra: PlanExtras = {
+      cursorAbs: Math.max(abs(nowMs), abs(committedUntil(s, nowMs))),
+      workToday: workedToday + committedMinutes,
+      sinceBreak: s.workSinceBreak + committedMinutes,
+      excludeStepIds: [...done, ...inProgress],
+      notBeforeDay,
+      estimateOverride: Object.fromEntries(Object.entries(s.held ?? {}).map(([id, h]) => [id, h.remaining])),
+    };
+    const plan = buildPlan(tasks, hours, now, maxDayMinutes, extra);
+    return { items: itemsFromPlan(plan, tasks), clashes: plan.clashes, overloads: plan.overloads };
+  };
+}
+
+function reflow(s: RunState, now: number, replan?: Replanner) {
+  if (!replan) return;
+  const r = replan(s, now);
+  s.queue = r.items;
+  s.warnings = { clashes: r.clashes, overloads: r.overloads };
+}
+
+// Re-plans without any button press, for example when a task was added or the working hours changed,
+// or when the day's window has closed and steps were not reached (they move to the next days).
+export function replanNow(state: RunState, now: number, replan: Replanner): RunState {
+  const s = advance(state, now);
+  reflow(s, now, replan);
+  // If nothing is going on, pick up the first step of the new plan.
+  if (!s.current && !s.open && !s.breakInfo && s.queue.length > 0) goToNext(s, now);
   return advance(s, now);
 }
 
@@ -404,6 +503,12 @@ function fire(s: RunState, t: Timer) {
 
 function record(s: RunState, now: number, actualMinutes: number | null) {
   const c = s.current!;
+  // A step that was put on hold earlier: the time before the hold counts too.
+  const before = c.starterFor === null ? s.held?.[c.item.stepId] : undefined;
+  if (before && s.held) {
+    if (actualMinutes !== null) actualMinutes += before.spent;
+    delete s.held[c.item.stepId];
+  }
   s.records.push({
     stepId: c.item.stepId,
     taskId: c.item.taskId,
@@ -413,7 +518,7 @@ function record(s: RunState, now: number, actualMinutes: number | null) {
     startedAt: c.startedAt ?? now,
     doneAt: now,
     actualMinutes,
-    estimateMinutes: c.item.estimateMinutes,
+    estimateMinutes: c.item.estimateMinutes + (before ? Math.round(before.spent) : 0),
     delaysUsed: c.delaysUsed,
     isStarter: c.starterFor !== null,
   });
@@ -431,10 +536,18 @@ function minutePrompt(kind: 'delayChoice' | 'keepGoingChoice', stepId: string, t
   });
 }
 
-// Puts the current step back in the queue ("Stop for now"). Postponement (piece 5) finds it a new slot.
-function stopCurrent(s: RunState, now: number) {
+// Puts the current step back in the queue ("Stop for now"). Postponement finds it a new slot
+// on a later day, and the rest of today moves up.
+function stopCurrent(s: RunState, now: number, replan?: Replanner) {
   const c = s.current!;
-  s.requeued.push((c.starterFor ?? c.item).stepId);
+  const id = (c.starterFor ?? c.item).stepId;
+  const d = new Date(now);
+  s.requeued.push(id);
+  s.deferred = { ...(s.deferred ?? {}), [id]: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() };
+  s.current = null;
+  s.open = null;
+  clearStepTimers(s);
+  reflow(s, now, replan);
   goToNext(s, now);
 }
 
@@ -451,17 +564,18 @@ function startStarter(s: RunState, now: number) {
   beginRun(s, now);
 }
 
-export function tap(state: RunState, buttonId: string, now: number): RunState {
+export function tap(state: RunState, buttonId: string, now: number, replan?: Replanner): RunState {
   const s = advance(state, now);
   const c = s.current;
   const open = s.open;
   const wasPausedAtEnd = s.paused?.where === 'end';
 
   // Only buttons that are on the notification can be pressed. While a step is running,
-  // the app's own Done / Keep going / Stop for now buttons also work (for example, finishing early).
+  // the app's own Done and Stop for now buttons also work (for example, finishing early).
+  // "Keep going" is only on the check-in, near the end, when adding time makes sense.
   const onNotification = !!open && open.buttons.some((b) => b.id === buttonId);
   const inAppRunning =
-    !!c && c.stage === 'running' && ['done', 'keep', 'stop'].includes(buttonId) && open?.kind !== 'earlyFinish';
+    !!c && c.stage === 'running' && ['done', 'stop'].includes(buttonId) && open?.kind !== 'earlyFinish';
   if (!onNotification && !inAppRunning) return s;
   s.paused = null;
 
@@ -469,6 +583,7 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
     case 'start': {
       if (!c) return s;
       beginRun(s, now);
+      reflow(s, now, replan); // a late start keeps the step's full length and shifts the rest of the day
       return s;
     }
     case 'delay': {
@@ -506,6 +621,8 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
         issueStartPrompt(s, now);
         return advance(s, now);
       }
+      s.current = null;
+      reflow(s, now, replan); // finishing early moves the rest of the day earlier (late: later)
       goToNext(s, now, early);
       return advance(s, now);
     }
@@ -516,7 +633,7 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
     }
     case 'stop': {
       if (!c) return s;
-      stopCurrent(s, now);
+      stopCurrent(s, now, replan);
       return advance(s, now);
     }
     case 'next': {
@@ -533,11 +650,13 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
         endsAt: null,
       };
       beginRun(s, now);
+      reflow(s, now, replan);
       return s;
     }
     case 'break5': {
       s.open = null;
       startBreak(s, SHORT_BREAK_MINUTES, now, false);
+      reflow(s, now, replan); // the next steps start after the break
       return advance(s, now);
     }
     case 'shorten': {
@@ -549,6 +668,7 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
       s.timers = s.timers.filter((t) => t.action !== 'breakEnds');
       s.timers.push({ at: endsAt, group: 'break', action: 'breakEnds' });
       s.open = null;
+      reflow(s, now, replan);
       return advance(s, now);
     }
     case 'reason:big':
@@ -575,7 +695,7 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
           buttons,
         });
       } else {
-        stopCurrent(s, now); // Low energy / Not the right time -> Stop for now (also "too big" after a starter)
+        stopCurrent(s, now, replan); // Low energy / Not the right time -> Stop for now (also "too big" after a starter)
       }
       return advance(s, now);
     }
@@ -589,6 +709,7 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
         clearStepTimers(s);
         s.open = null;
         issueStartPrompt(s, now + minutes * MIN);
+        reflow(s, now, replan); // a delay pushes the rest of the day later
         return s;
       }
       if (verb === 'keep' && c.endsAt !== null) {
@@ -597,6 +718,7 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
         clearStepTimers(s);
         s.open = null;
         scheduleCheckIns(s, newEnd, minutes); // the same reminder rule applies to the added time
+        reflow(s, now, replan); // the rest of the day moves later by the added time
         return s;
       }
       return s;
@@ -604,16 +726,67 @@ export function tap(state: RunState, buttonId: string, now: number): RunState {
   }
 }
 
+// ---------- Starting a different step early ----------
+
+// The user picks any step from the full plan and starts it now. The step that was running goes on hold
+// with its remaining time, and comes back later (the re-plan places it).
+export function startEarly(state: RunState, stepId: string, now: number, replan?: Replanner): RunState {
+  const s = advance(state, now);
+  const idx = s.queue.findIndex((i) => i.kind === 'step' && i.stepId === stepId);
+  if (idx < 0) return s;
+  const chosen = s.queue[idx] as EngineStep;
+  s.queue.splice(idx, 1);
+
+  const c = s.current;
+  if (c) {
+    const original = c.starterFor ?? c.item;
+    const prior = s.held?.[original.stepId]?.spent ?? 0;
+    let remaining = original.estimateMinutes;
+    let spent = prior;
+    if (c.stage === 'running' && c.startedAt !== null && c.endsAt !== null && !c.starterFor) {
+      remaining = Math.max(1, Math.ceil((Math.max(c.endsAt, now) - now) / MIN));
+      spent = prior + Math.max(0, (now - c.startedAt) / MIN);
+      s.workSinceBreak += Math.max(0, (now - c.startedAt) / MIN);
+    }
+    if (spent > 0) (s.held ??= {})[original.stepId] = { remaining, spent };
+    s.queue.unshift({ ...original, estimateMinutes: remaining, plannedStart: now });
+  }
+
+  // A break in progress ends: the user chose to work.
+  s.breakInfo = null;
+  s.timers = s.timers.filter((t) => t.group !== 'break');
+  s.paused = null;
+  s.open = null;
+  if (s.deferred) delete s.deferred[stepId];
+  s.current = {
+    item: chosen,
+    starterFor: null,
+    stage: 'prompt',
+    delaysUsed: 0,
+    starterDone: false,
+    startedAt: null,
+    endsAt: null,
+  };
+  beginRun(s, now); // starts right away: the user already decided, so no start prompt
+  reflow(s, now, replan);
+  return advance(s, now);
+}
+
 // ---------- Removing a task from a run that is already going ----------
 
 // Takes a deleted task's steps out of the run. If one of them is the current step, the run moves on to what's next.
-export function dropTask(state: RunState, taskId: string, now: number): RunState {
+export function dropTask(state: RunState, taskId: string, now: number, replan?: Replanner): RunState {
   const s = advance(state, now);
   s.queue = s.queue.filter((i) => i.kind === 'break' || i.taskId !== taskId);
   if (s.current && s.current.item.taskId === taskId) {
     s.paused = null;
+    s.current = null;
+    clearStepTimers(s);
+    s.open = null;
+    reflow(s, now, replan); // the replanner is built from the tasks that are left
     goToNext(s, now);
   } else if (s.open?.kind === 'earlyFinish') {
+    reflow(s, now, replan);
     s.paused = null;
     goToNext(s, now, true); // the "next step" shown may be the one that was removed
   }

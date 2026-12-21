@@ -130,6 +130,21 @@ test('a 3-minute step gets one check-in at the end and no early reminder', () =>
   assert.equal(s.paused.where, 'end'); // no answer: the plan pauses
 });
 
+test('"Keep going" only appears with the check-in near the end, not while a step has plenty of time', () => {
+  let s = startRun([step('a', 50, 0)], at(0));
+  s = tap(s, 'start', at(0));
+  s = advance(s, at(20));
+  assert.equal(s.open, null); // nothing waiting: Done and Stop for now are available in the app
+  const tried = tap(s, 'keep', at(20));
+  assert.equal(tried.current.endsAt, s.current.endsAt); // nothing changed
+  assert.equal(tried.open, null);
+
+  s = advance(s, at(45)); // the first check-in
+  assert.deepEqual(ids(s.open), ['done', 'keep', 'stop']);
+  s = tap(s, 'keep', at(45));
+  assert.equal(s.open.kind, 'keepGoingChoice');
+});
+
 test('after "Keep going", the same reminder rule applies to the added time', () => {
   let s = startRun([step('a', 30, 0)], at(0));
   s = tap(s, 'start', at(0));
